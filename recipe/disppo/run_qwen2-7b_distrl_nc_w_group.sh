@@ -28,11 +28,12 @@ export PYTHONPATH=$PWD:$PYTHONPATH
 export NCCL_AVOID_RECORD_STREAMS=1
 export NCCL_P2P_DISABLE=1
 
-HF_TOKEN="<REDACTED_HF_TOKEN>"
+# Set HF_TOKEN / WANDB_KEY via env vars before running (do NOT hardcode):
+#   export HF_TOKEN="hf_xxx"; export WANDB_KEY="xxx"
 
-huggingface-cli login --token $HF_TOKEN --add-to-git-credential
-export WANDB_KEY="<REDACTED_WANDB_KEY>"
-wandb login ${WANDB_KEY}
+# huggingface-cli login --token "${HF_TOKEN}" --add-to-git-credential
+
+# wandb login "${WANDB_KEY}"
 export HF_DATASETS_DISABLE_PROGRESS_BARS=1
 
 export HYDRA_FULL_ERROR=1
