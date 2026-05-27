@@ -27,7 +27,7 @@ critic** and introduces **DGAE** (Distributional Generalized Advantage Estimatio
 ## Files
 
 ```
-recipe/dapo/
+recipe/disppo/
 ├── run_qwen2-7b_distrl_nc_w_group.sh   # main DGAE experiment entry (Qwen2.5-Math-7B + DAPO + DGAE)
 ├── run_qwen2-7b-ppo.sh                 # PPO baseline (scalar critic + GAE)
 ├── run_qwen2-7b-dapo.sh                # DAPO baseline (GRPO + filter_groups, no critic)
@@ -56,13 +56,13 @@ verl/workers/critic/distributional_critic.py     # DistributionalDataParallelPPO
 cd ICML2026/verl
 
 # Main DGAE experiment (DisPPO, ours)
-bash recipe/dapo/run_qwen2-7b_distrl_nc_w_group.sh
+bash recipe/disppo/run_qwen2-7b_distrl_nc_w_group.sh
 
 # PPO baseline (scalar critic + GAE)
-bash recipe/dapo/run_qwen2-7b-ppo.sh
+bash recipe/disppo/run_qwen2-7b-ppo.sh
 
 # DAPO baseline (GRPO + filter_groups)
-bash recipe/dapo/run_qwen2-7b-dapo.sh
+bash recipe/disppo/run_qwen2-7b-dapo.sh
 ```
 
 All three scripts share the same base model (`Qwen2.5-Math-7B`), training data
@@ -105,7 +105,7 @@ reward_model:
   reward_manager: batch             # batch reward manager from this recipe
 
 custom_reward_function:
-  path: recipe/dapo/reward_function_batch.py
+  path: recipe/disppo/reward_function_batch.py
   name: compute_score_batch
 ```
 

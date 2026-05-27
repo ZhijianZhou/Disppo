@@ -120,7 +120,7 @@ actor_max_token_len_per_gpu=$(( (max_prompt_length + max_response_length) * 1 ))
 critic_max_token_len_per_gpu=$(( (max_prompt_length + max_response_length) * 4 ))
 log_prob_max_token_len_per_gpu=$(( actor_max_token_len_per_gpu * 4 ))
 
-NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET FI_LOG_LEVEL=info python3 -m recipe.dapo.main_dapo \
+NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET FI_LOG_LEVEL=info python3 -m recipe.disppo.main_dapo \
     data.train_files="${TRAIN_FILE}" \
     data.val_files="${TEST_FILE}" \
     data.return_raw_chat=True \
@@ -191,7 +191,7 @@ NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET FI_LOG_LEVEL=info python3 -m recipe.d
     critic.model.fsdp_config.param_offload=$offload \
     critic.model.fsdp_config.optimizer_offload=$offload \
     reward_model.reward_manager=batch \
-    custom_reward_function.path=recipe/dapo/reward_function_batch.py \
+    custom_reward_function.path=recipe/disppo/reward_function_batch.py \
     custom_reward_function.name=compute_score_batch \
     reward_model.overlong_buffer.enable=${enable_overlong_buffer} \
     reward_model.overlong_buffer.len=${overlong_buffer_len} \

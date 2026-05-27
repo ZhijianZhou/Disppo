@@ -27,15 +27,15 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from functools import lru_cache
 
-# 将 recipe/dapo/ 加入 sys.path，以便 import eval_grader / eval_parser
+# 将 recipe/disppo/ 加入 sys.path，以便 import eval_grader / eval_parser
 # 兼容 importlib 动态加载（__file__ 可能是相对路径）
 try:
     _RECIPE_DIR = os.path.dirname(os.path.abspath(__file__))
 except NameError:
-    _RECIPE_DIR = os.path.dirname(os.path.abspath("recipe/dapo/reward_function_batch.py"))
+    _RECIPE_DIR = os.path.dirname(os.path.abspath("recipe/disppo/reward_function_batch.py"))
 if not os.path.exists(os.path.join(_RECIPE_DIR, "eval_grader.py")):
     # fallback: 尝试从 cwd 构建路径
-    _RECIPE_DIR = os.path.abspath("recipe/dapo")
+    _RECIPE_DIR = os.path.abspath("recipe/disppo")
 if _RECIPE_DIR not in sys.path:
     sys.path.insert(0, _RECIPE_DIR)
 
