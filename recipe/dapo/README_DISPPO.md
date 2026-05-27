@@ -29,6 +29,8 @@ critic** and introduces **DGAE** (Distributional Generalized Advantage Estimatio
 ```
 recipe/dapo/
 ├── run_qwen2-7b_distrl_nc_w_group.sh   # main DGAE experiment entry (Qwen2.5-Math-7B + DAPO + DGAE)
+├── run_qwen2-7b-ppo.sh                 # PPO baseline (scalar critic + GAE)
+├── run_qwen2-7b-dapo.sh                # DAPO baseline (GRPO + filter_groups, no critic)
 ├── reward_function_batch.py            # batch reward manager for math problems
 ├── eval_grader.py                      # math equivalence grader (sympy / math_eval)
 ├── eval_parser.py                      # LaTeX / answer extraction
@@ -52,8 +54,30 @@ verl/workers/critic/distributional_critic.py     # DistributionalDataParallelPPO
 
 ```bash
 cd ICML2026/verl
+
+# Main DGAE experiment (DisPPO, ours)
 bash recipe/dapo/run_qwen2-7b_distrl_nc_w_group.sh
+
+# PPO baseline (scalar critic + GAE)
+bash recipe/dapo/run_qwen2-7b-ppo.sh
+
+# DAPO baseline (GRPO + filter_groups)
+bash recipe/dapo/run_qwen2-7b-dapo.sh
 ```
+
+All three scripts share the same base model (`Qwen2.5-Math-7B`), training data
+(`dapo_17k`), validation set (`aime24/25/26`), reward function
+(`reward_function_batch.py::compute_score_batch`), batch sizes, learning rates,
+node count (`NNODES=2`, 8 GPUs/node), and rollout settings — they differ only in
+the algorithm-level configuration so that the comparison is apples-to-apples.
+
+### Paper experiment ↔ script mapping
+
+| Paper baseline | Script | Key flags |
+|---|---|---|
+| **PPO** | `run_qwen2-7b-ppo.sh` | `algorithm.adv_estimator=gae`, scalar critic |
+| **DAPO** | `run_qwen2-7b-dapo.sh` | `algorithm.adv_estimator=grpo` + `algorithm.filter_groups.enable=True` |
+| **DisPPO (Ours)** | `run_qwen2-7b_distrl_nc_w_group.sh` | `algorithm.adv_estimator=dgae` + `critic.use_distributional_critic=True` + DAPO filter_groups |
 
 ## Key configuration knobs
 
