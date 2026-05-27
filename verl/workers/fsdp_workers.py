@@ -980,7 +980,10 @@ class CriticWorker(Worker, DistProfilerExtension):
         from torch.distributed.fsdp import MixedPrecision
 
         from verl.utils.model import load_valuehead_model, print_model_size
-        from verl.utils.distributional_critic_model import load_distributional_delta_valuehead_model
+        from verl.utils.distributional_critic_model import (
+            load_distributional_delta_valuehead_model,
+            load_nc_qr_dqn_valuehead_model,
+        )
         from verl.utils.torch_dtypes import PrecisionType
 
         use_shm = config.model.get("use_shm", False)
@@ -1035,34 +1038,63 @@ class CriticWorker(Worker, DistProfilerExtension):
 
             use_distributional_critic = self.config.get("use_distributional_critic", False)
             if use_distributional_critic:
-                # DGAE: Distributional critic with delta-based quantile value head
-                # Predicts a discrete distribution over [reward_min, reward_max] with non-crossing quantiles.
+                # DisPPO distributional critic. Two head structures are supported via
+                # `distributional_type`:
+                #   - "delta"     (default, matches paper §method): center + softplus(delta) cumsum,
+                #                 output bounded to [reward_min, reward_max].
+                #   - "nc_qr_dqn" (used in the multi-turn ReTool experiment):
+                #                 q_i = β + α · ψ(u_i), with α=Softplus(·)>0 and ψ monotone,
+                #                 unbounded output.
+                distributional_type = self.config.get("distributional_type", "delta")
                 num_quantiles = self.config.get("num_quantiles", 51)
-                nonneg_transform = self.config.get("nonneg_transform", "softplus")
-                reward_min = self.config.get("reward_min", 0.0)
-                reward_max = self.config.get("reward_max", 1.0)
                 v_head_init_strategy = self.config.get("v_head_init_strategy", "normal")
                 v_head_initializer_range = self.config.get("v_head_initializer_range", 0.2)
                 dropout_prob = self.config.get("dropout_prob", 0.1)
 
-                logger.info(
-                    f"Loading DistributionalDeltaValueHeadModel "
-                    f"(num_quantiles={num_quantiles}, nonneg_transform={nonneg_transform}, "
-                    f"reward_range=[{reward_min}, {reward_max}])"
-                )
-                critic_module = load_distributional_delta_valuehead_model(
-                    local_path,
-                    torch_dtype,
-                    critic_model_config,
-                    config.model.get("trust_remote_code", False),
-                    num_quantiles=num_quantiles,
-                    nonneg_transform=nonneg_transform,
-                    v_head_init_strategy=v_head_init_strategy,
-                    v_head_initializer_range=v_head_initializer_range,
-                    dropout_prob=dropout_prob,
-                    reward_min=reward_min,
-                    reward_max=reward_max,
-                )
+                if distributional_type == "nc_qr_dqn":
+                    psi_type = self.config.get("psi_type", "identity")
+                    alpha_init = self.config.get("alpha_init", 1.0)
+                    beta_init = self.config.get("beta_init", 0.0)
+                    logger.info(
+                        f"Loading NC-QR-DQN value head "
+                        f"(num_quantiles={num_quantiles}, psi_type={psi_type}, "
+                        f"alpha_init={alpha_init}, beta_init={beta_init})"
+                    )
+                    critic_module = load_nc_qr_dqn_valuehead_model(
+                        local_path,
+                        torch_dtype,
+                        critic_model_config,
+                        config.model.get("trust_remote_code", False),
+                        num_quantiles=num_quantiles,
+                        psi_type=psi_type,
+                        v_head_init_strategy=v_head_init_strategy,
+                        v_head_initializer_range=v_head_initializer_range,
+                        dropout_prob=dropout_prob,
+                        alpha_init=alpha_init,
+                        beta_init=beta_init,
+                    )
+                else:
+                    nonneg_transform = self.config.get("nonneg_transform", "softplus")
+                    reward_min = self.config.get("reward_min", 0.0)
+                    reward_max = self.config.get("reward_max", 1.0)
+                    logger.info(
+                        f"Loading DistributionalDeltaValueHeadModel "
+                        f"(num_quantiles={num_quantiles}, nonneg_transform={nonneg_transform}, "
+                        f"reward_range=[{reward_min}, {reward_max}])"
+                    )
+                    critic_module = load_distributional_delta_valuehead_model(
+                        local_path,
+                        torch_dtype,
+                        critic_model_config,
+                        config.model.get("trust_remote_code", False),
+                        num_quantiles=num_quantiles,
+                        nonneg_transform=nonneg_transform,
+                        v_head_init_strategy=v_head_init_strategy,
+                        v_head_initializer_range=v_head_initializer_range,
+                        dropout_prob=dropout_prob,
+                        reward_min=reward_min,
+                        reward_max=reward_max,
+                    )
             else:
                 critic_module = load_valuehead_model(
                     local_path,

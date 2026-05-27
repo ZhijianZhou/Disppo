@@ -244,6 +244,7 @@ def compute_score(
     ground_truth: str,
     strict_box_verify: bool = False,
     pause_tokens_index: Optional[list[int]] = None,
+    incorrect_score: float = -1.0,
 ) -> float:
     """Compute the reward score for a solution.
 
@@ -252,9 +253,12 @@ def compute_score(
         ground_truth: The ground truth answer
         strict_box_verify: Whether to use strict box verification
         pause_tokens_index: Indices of pause tokens
+        incorrect_score: Score returned when the answer is incorrect. Defaults to -1.0
+            for backward compatibility with the original DAPO setup. Set to 0.0 for
+            non-negative rewards or to other values for custom shaping.
 
     Returns:
-        Reward score (1.0 for correct, -1.0 for incorrect)
+        Reward score (1.0 for correct, ``incorrect_score`` for incorrect)
     """
     # Limit solution length for efficiency
     solution_str = solution_str[-300:]  # The longest answer in MATH-500 has 159 characters
@@ -262,7 +266,7 @@ def compute_score(
     # Verify the solution
     correct, pred = verify(solution_str, ground_truth, strict_box_verify, pause_tokens_index)
 
-    reward = 1.0 if correct else -1.0
+    reward = 1.0 if correct else incorrect_score
     acc = correct
 
     return {
