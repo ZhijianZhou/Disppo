@@ -99,6 +99,42 @@ MODE=val bash recipe/retool/run_qwen2-7b_disppo.sh
 This runs validation on the AIME-2024/2025 test sets with 64 samples per
 prompt for unbiased pass@k / avg@k estimation.
 
+## (Optional) Train your own SFT base model
+
+The three RL scripts assume the base policy has already been supervised-fine-tuned
+to emit Hermes-style tool calls (the ReTool format). The paper uses the
+publicly available **ReTool-SFT** checkpoint
+([JoeYing/ReTool-SFT on HuggingFace](https://huggingface.co/JoeYing/ReTool-SFT))
+as a drop-in starting point, which is the simplest path.
+
+If you want to reproduce or replace the SFT step from scratch, this recipe
+also ships the upstream SFT pipeline (preserved from
+[verl/recipe/retool@v0.5.0](https://github.com/volcengine/verl/tree/v0.5.0/recipe/retool)):
+
+```bash
+# 1) Build the SFT dataset (chat-formatted, with tool-call schema)
+python recipe/retool/retool_sft_preprocess.py \
+    --output_dir ${BASE_DATA_DIR}/retool_sft
+
+# Alternative: multi-turn split format
+python recipe/retool/retool_multi_turn_sft_preprocess.py \
+    --output_dir ${BASE_DATA_DIR}/retool_sft_multiturn
+
+# 2) Run SFT (pick the script matching your model size / sequence-parallel budget)
+bash recipe/retool/run_qwen2.5_7b_sp4.sh        # Qwen2.5-7B-Instruct, SP=4
+bash recipe/retool/run_qwen2-32b_sft.sh         # Qwen2.5-32B-Instruct
+bash recipe/retool/run_qwen2.5_32b_sp8.sh       # Qwen2.5-32B-Instruct, SP=8
+bash recipe/retool/run_qwen3_4b_sp4.sh          # Qwen3-4B, SP=4
+```
+
+After SFT finishes, point `MODEL_PATH` in the RL scripts
+(`run_qwen2-7b_{disppo,ppo,dapo}.sh`) at the merged SFT checkpoint, e.g.
+`${BASE_CHECKPOINT_DIR}/retool-sft/.../global_step_NNN_merge`.
+
+These SFT scripts come from upstream verl unchanged and are independent of
+the DisPPO additions — they only train the base policy on tool-formatted data,
+not the RL algorithm itself.
+
 ## Hyperparameters (shared across the three scripts)
 
 | Knob | Value |

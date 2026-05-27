@@ -1,5 +1,104 @@
 <div align="center">
- 👋 Hi, everyone! 
+
+# DisPPO: Distributional PPO with Quantile Critic
+
+**ICML 2026 Submission — Code Release**
+
+</div>
+
+This repository is the official code release for the paper **"DisPPO"** (ICML 2026
+submission). It is built on top of [`verl v0.5.0`](https://github.com/volcengine/verl)
+with a small set of additions to support distributional value functions and the
+DGAE advantage estimator.
+
+> **TL;DR.** Standard actor-critic methods such as PPO rely on *scalar* value
+> functions that estimate only the expectation of cumulative returns, discarding
+> higher-order statistical information (variance, multimodality) and leading to
+> inaccurate value estimation. DisPPO replaces the scalar critic with a
+> **non-parametric quantile-regression critic** and introduces **DGAE**
+> (Distributional Generalized Advantage Estimation), an on-policy distributional
+> RL framework whose distributional update operator (λ-return Bellman + quantile
+> projection) is a contraction in the Wasserstein metric, guaranteeing
+> convergence to a unique fixed point. Empirically, DisPPO consistently
+> outperforms standard PPO and group-based baselines (DAPO, GRPO) across
+> mathematical reasoning, multi-turn tool-augmented reasoning, and Text-to-SQL
+> benchmarks, on both Llama and Qwen models.
+
+## Paper experiments at a glance
+
+| Scenario | Base model | Train data | Eval | Recipe |
+|---|---|---|---|---|
+| **Math reasoning** | Qwen2.5-Math-7B | DAPO-Math-17k | AIME 24/25/26 + Minerva + MATH-500 + Olympiad + College | [`recipe/disppo/`](recipe/disppo/README_DISPPO.md) |
+| **Multi-turn tool-augmented reasoning** | Qwen2.5-7B-Instruct + ReTool-SFT | DAPO-Math-17k (with code-tool) | AIME 24/25 + BeyondAIME | [`recipe/retool/`](recipe/retool/README_DISPPO.md) |
+| Text-to-SQL *(coming soon)* | Llama-3.1-8B-Instruct | Bird train | Bird + Spider | not yet released |
+
+For each scenario we provide three head-to-head baselines that share the same
+base model, dataset, reward function, batch sizes, optimizers and node count,
+and differ **only in the algorithm-level configuration**: PPO (scalar critic +
+GAE), DAPO (GRPO + filter\_groups, no critic), DisPPO (Ours).
+
+## Quick start
+
+```bash
+# 1) Conda environment (the project's pre-built env)
+eval "$(/mnt/fsx-c/youtu-agent/zhijianzhou/anaconda3/bin/conda shell.bash hook)"
+conda activate youtu
+
+# 2) Repo root
+cd /path/to/this/repo   # i.e. ICML2026/verl
+
+# 3) Prepare datasets (DAPO-Math-17k + AIME 24/25/26 etc.)
+#    Place parquet files under ${BASE_DATA_DIR}, see each recipe's README for
+#    the exact filenames. Pre-trained model weights go under ${BASE_MODEL_DIR}.
+
+# 4) Math reasoning experiments (Qwen2.5-Math-7B)
+bash recipe/disppo/run_qwen2-7b-ppo.sh                  # PPO baseline
+bash recipe/disppo/run_qwen2-7b-dapo.sh                 # DAPO baseline
+bash recipe/disppo/run_qwen2-7b_distrl_nc_w_group.sh    # DisPPO (Ours)
+
+# 5) Multi-turn tool-augmented reasoning (Qwen2.5-7B-Instruct + ReTool-SFT)
+bash recipe/retool/run_qwen2-7b_ppo.sh                  # PPO baseline
+bash recipe/retool/run_qwen2-7b_dapo.sh                 # DAPO baseline
+bash recipe/retool/run_qwen2-7b_disppo.sh               # DisPPO (Ours)
+```
+
+The three `BASE_*_DIR` env-vars at the top of every script
+(`BASE_DATA_DIR`, `BASE_MODEL_DIR`, `BASE_CHECKPOINT_DIR`) control where
+datasets / pretrained weights / output checkpoints live. Edit them or export
+them in your shell to point to your own paths.
+
+For the full list of datasets, model artifacts and configuration details, see
+each recipe's dedicated README:
+- [`recipe/disppo/README_DISPPO.md`](recipe/disppo/README_DISPPO.md) — math reasoning
+- [`recipe/retool/README_DISPPO.md`](recipe/retool/README_DISPPO.md) — multi-turn tool-augmented reasoning
+
+## Citation
+
+If you find this code or the DisPPO paper useful, please cite:
+
+```bibtex
+@inproceedings{zhou2026disppo,
+  title     = {{DisPPO}: Distributional {PPO} with Quantile Critic for {LLM} Reasoning},
+  author    = {Zhou, Zhijian and Li, Long and Zhang, Xuan and Liu, Zongkai and
+               Miao, Yanting and Liu, Yuchen and Chen, Deshu and Li, Ke and
+               Sun, Xing and Jiang, Ruoxi},
+  booktitle = {Proceedings of the 43rd International Conference on Machine Learning},
+  year      = {2026},
+  note      = {Under review}
+}
+```
+
+## Built on top of verl
+
+DisPPO is implemented as a small set of additions on top of
+[`verl v0.5.0`](https://github.com/volcengine/verl/tree/v0.5.0). All upstream
+verl features (FSDP, Megatron-LM, vLLM, SGLang, etc.) are preserved. The
+upstream verl README follows below.
+
+---
+
+<div align="center">
+ 👋 Hi, everyone!
     verl is a RL training library initiated by <b>ByteDance Seed team</b> and maintained by the verl community.
     <br>
     <br>
