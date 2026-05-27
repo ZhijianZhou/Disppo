@@ -259,6 +259,34 @@ def compute_advantage(
                 config.pf_ppo.reweight_method,
                 config.pf_ppo.weight_pow,
             )
+    elif adv_estimator == AdvantageEstimator.DGAE:
+        # Distributional GAE: critic outputs per-quantile values; aggregate to scalar advantage
+        # via risk_mode and produce per-quantile TD(lambda) returns for quantile regression loss.
+        use_dltv = config.get("use_dltv", False) if config is not None else False
+        dltv_c = config.get("dltv_c", 1.0) if config is not None else 1.0
+        risk_mode = config.get("risk_mode", "mean") if config is not None else "mean"
+        cvar_alpha = config.get("cvar_alpha", 0.25) if config is not None else 0.25
+        update_step = config.get("update_step", 1) if config is not None else 1
+        advantages, quantile_returns, _bonus_tp1, dgae_metrics = (
+            core_algos.compute_distributional_gae_advantage_return(
+                token_level_rewards=data.batch["token_level_rewards"],
+                quantile_values=data.batch["quantile_values"],
+                response_mask=data.batch["response_mask"],
+                gamma=gamma,
+                lam=lam,
+                risk_mode=risk_mode,
+                cvar_alpha=cvar_alpha,
+                use_dltv=use_dltv,
+                dltv_c=dltv_c,
+                update_step=update_step,
+            )
+        )
+        data.batch["advantages"] = advantages
+        data.batch["quantile_returns"] = quantile_returns
+        # For downstream metrics consumers expecting scalar "returns", store the mean over quantiles.
+        data.batch["returns"] = quantile_returns.mean(dim=-1)
+        if dgae_metrics:
+            data.meta_info.setdefault("metrics", {}).update(dgae_metrics)
     elif adv_estimator == AdvantageEstimator.GRPO:
         # Initialize the mask for GRPO calculation
         grpo_calculation_mask = data.batch["response_mask"]
@@ -370,6 +398,8 @@ class RayPPOTrainer:
             self.kl_ctrl_in_reward = core_algos.get_kl_controller(self.config.algorithm.kl_ctrl)
 
         if self.config.algorithm.adv_estimator == AdvantageEstimator.GAE:
+            self.use_critic = True
+        elif self.config.algorithm.adv_estimator == AdvantageEstimator.DGAE:
             self.use_critic = True
         elif self.config.algorithm.adv_estimator in [
             AdvantageEstimator.GRPO,

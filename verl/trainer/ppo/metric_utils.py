@@ -120,9 +120,19 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> dict[str,
 
     valid_adv = torch.masked_select(advantages, response_mask)
     valid_returns = torch.masked_select(returns, response_mask)
+    valid_quantile_var = None
 
     if use_critic:
-        values = batch.batch["values"]
+        # Detect distributional critic by presence of "quantile_values" in batch (DGAE).
+        is_distributional = "quantile_values" in batch.batch
+        if is_distributional:
+            quantile_values = batch.batch["quantile_values"]  # [B, seq_len, num_quantiles]
+            values = torch.mean(quantile_values, dim=-1)  # [B, seq_len]
+            quantile_var = torch.var(quantile_values, dim=-1)  # [B, seq_len]
+            valid_quantile_var = torch.masked_select(quantile_var, response_mask)
+        else:
+            values = batch.batch["values"]
+            valid_quantile_var = None
         valid_values = torch.masked_select(values, response_mask)
         return_diff_var = torch.var(valid_returns - valid_values)
         return_var = torch.var(valid_returns)
@@ -154,6 +164,17 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> dict[str,
                 "critic/vf_explained_var": (1.0 - return_diff_var / (return_var + 1e-5)).detach().item(),
             }
             if use_critic
+            else {}
+        ),
+        # Distributional critic quantile variance (only present when DGAE is active).
+        **(
+            {
+                "critic/quantile_var/mean": torch.mean(valid_quantile_var).detach().item(),
+                "critic/quantile_var/max": torch.max(valid_quantile_var).detach().item(),
+                "critic/quantile_var/min": torch.min(valid_quantile_var).detach().item(),
+                "critic/quantile_std/mean": torch.mean(torch.sqrt(valid_quantile_var + 1e-8)).detach().item(),
+            }
+            if use_critic and valid_quantile_var is not None
             else {}
         ),
         # response length

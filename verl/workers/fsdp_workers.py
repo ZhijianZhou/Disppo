@@ -980,6 +980,7 @@ class CriticWorker(Worker, DistProfilerExtension):
         from torch.distributed.fsdp import MixedPrecision
 
         from verl.utils.model import load_valuehead_model, print_model_size
+        from verl.utils.distributional_critic_model import load_distributional_delta_valuehead_model
         from verl.utils.torch_dtypes import PrecisionType
 
         use_shm = config.model.get("use_shm", False)
@@ -1032,12 +1033,43 @@ class CriticWorker(Worker, DistProfilerExtension):
             critic_model_config.hidden_dropout = "0"
             critic_model_config.summary_dropout_prob = 0.0
 
-            critic_module = load_valuehead_model(
-                local_path,
-                torch_dtype,
-                critic_model_config,
-                config.model.get("trust_remote_code", False),
-            )
+            use_distributional_critic = self.config.get("use_distributional_critic", False)
+            if use_distributional_critic:
+                # DGAE: Distributional critic with delta-based quantile value head
+                # Predicts a discrete distribution over [reward_min, reward_max] with non-crossing quantiles.
+                num_quantiles = self.config.get("num_quantiles", 51)
+                nonneg_transform = self.config.get("nonneg_transform", "softplus")
+                reward_min = self.config.get("reward_min", 0.0)
+                reward_max = self.config.get("reward_max", 1.0)
+                v_head_init_strategy = self.config.get("v_head_init_strategy", "normal")
+                v_head_initializer_range = self.config.get("v_head_initializer_range", 0.2)
+                dropout_prob = self.config.get("dropout_prob", 0.1)
+
+                logger.info(
+                    f"Loading DistributionalDeltaValueHeadModel "
+                    f"(num_quantiles={num_quantiles}, nonneg_transform={nonneg_transform}, "
+                    f"reward_range=[{reward_min}, {reward_max}])"
+                )
+                critic_module = load_distributional_delta_valuehead_model(
+                    local_path,
+                    torch_dtype,
+                    critic_model_config,
+                    config.model.get("trust_remote_code", False),
+                    num_quantiles=num_quantiles,
+                    nonneg_transform=nonneg_transform,
+                    v_head_init_strategy=v_head_init_strategy,
+                    v_head_initializer_range=v_head_initializer_range,
+                    dropout_prob=dropout_prob,
+                    reward_min=reward_min,
+                    reward_max=reward_max,
+                )
+            else:
+                critic_module = load_valuehead_model(
+                    local_path,
+                    torch_dtype,
+                    critic_model_config,
+                    config.model.get("trust_remote_code", False),
+                )
 
             use_remove_padding = config.model.get("use_remove_padding", False)
 
@@ -1192,6 +1224,12 @@ class CriticWorker(Worker, DistProfilerExtension):
         self.critic = DataParallelPPOCritic(
             config=self.config, critic_module=self.critic_module, critic_optimizer=self.critic_optimizer
         )
+        if self.config.get("use_distributional_critic", False):
+            from verl.workers.critic.distributional_critic import DistributionalDataParallelPPOCritic
+            self.critic = DistributionalDataParallelPPOCritic(
+                config=self.config, critic_module=self.critic_module, critic_optimizer=self.critic_optimizer
+            )
+            logger.info("Using DistributionalDataParallelPPOCritic (quantile distributional critic)")
 
         self.flops_counter = FlopsCounter(self.critic_model_config)
         self.checkpoint_manager = FSDPCheckpointManager(
@@ -1218,7 +1256,11 @@ class CriticWorker(Worker, DistProfilerExtension):
         with self.ulysses_sharding_manager:
             data = self.ulysses_sharding_manager.preprocess_data(data=data)
             values = self.critic.compute_values(data=data)
-            output = DataProto.from_dict(tensors={"values": values})
+            if self.config.get("use_distributional_critic", False):
+                # Distributional critic returns quantile values [B, seq_len, N]
+                output = DataProto.from_dict(tensors={"quantile_values": values})
+            else:
+                output = DataProto.from_dict(tensors={"values": values})
             output = self.ulysses_sharding_manager.postprocess_data(data=output)
 
         output = output.to("cpu")

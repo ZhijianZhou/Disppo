@@ -14,5 +14,6 @@
 
 from .base import BasePPOCritic
 from .dp_critic import DataParallelPPOCritic
+from .distributional_critic import DistributionalDataParallelPPOCritic
 
-__all__ = ["BasePPOCritic", "DataParallelPPOCritic"]
+__all__ = ["BasePPOCritic", "DataParallelPPOCritic", "DistributionalDataParallelPPOCritic"]

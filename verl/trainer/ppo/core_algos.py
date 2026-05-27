@@ -28,6 +28,7 @@ import numpy as np
 import torch
 
 import verl.utils.torch_functional as verl_F
+import math
 from verl.trainer.config import AlgoConfig
 
 POLICY_LOSS_REGISTRY = {}
@@ -118,6 +119,7 @@ class AdvantageEstimator(str, Enum):
     """
 
     GAE = "gae"
+    DGAE = "dgae"
     GRPO = "grpo"
     REINFORCE_PLUS_PLUS = "reinforce_plus_plus"
     REINFORCE_PLUS_PLUS_BASELINE = "reinforce_plus_plus_baseline"
@@ -239,6 +241,246 @@ def compute_gae_advantage_return(
         returns = advantages + values
         advantages = verl_F.masked_whiten(advantages, response_mask)
     return advantages, returns
+
+
+def compute_distributional_gae_advantage_return(
+    token_level_rewards: torch.Tensor,         # [bs, T] - Token-level rewards
+    quantile_values: torch.Tensor,             # [bs, T, N] - Quantile value predictions
+    response_mask: torch.Tensor,               # [bs, T] - Valid token mask
+    gamma: float,                              # Discount factor
+    lam: float,                                # Lambda for GAE
+    risk_mode: str = "mean",                   # Risk aggregation mode: "mean", "cvar", "median"
+    cvar_alpha: float = 0.25,                  # Alpha for CVaR
+    use_dltv: bool = False,                    # Enable DLTV exploration bonus
+    dltv_c: float = 1.0,                       # DLTV exploration coefficient
+    update_step: int = 1,                      # Current step (for DLTV decay schedule)
+):
+    """Distributional GAE (DGAE) advantage and return estimator for DisPPO.
+
+    Computes a distributional version of Generalized Advantage Estimation that works
+    with quantile-based value functions. Aggregates per-quantile values into a scalar
+    via ``risk_mode`` for advantage computation, and produces per-quantile returns
+    (TD-lambda style) for quantile-regression value loss.
+
+    Args:
+        token_level_rewards: Per-token extrinsic rewards, shape [B, T].
+        quantile_values: Critic quantile predictions, shape [B, T, N].
+        response_mask: Binary mask for valid response tokens, shape [B, T].
+        gamma: Discount factor.
+        lam: Lambda for GAE bias-variance tradeoff.
+        risk_mode: How to aggregate quantiles into a scalar value
+            ("mean" | "median" | "cvar").
+        cvar_alpha: CVaR fraction (only if ``risk_mode="cvar"``).
+        use_dltv: Whether to add a DLTV exploration bonus to advantages
+            (variance of upper-half quantiles).
+        dltv_c: Base coefficient for DLTV bonus.
+        update_step: Current training step, used in DLTV log-decay schedule.
+
+    Returns:
+        advantages: Whitened advantages, shape [B, T].
+        quantile_returns: Per-quantile TD(lambda) returns, shape [B, T, N].
+        bonus_tp1: Applied DLTV bonus (zero if disabled), shape [B, T].
+        dgae_metrics: Dict of monitoring metrics for advantages / variance / clipping.
+    """
+    with torch.no_grad():
+        # Step 1: aggregate quantile distribution into a scalar value via risk_mode.
+        if risk_mode == "mean":
+            values = quantile_values.mean(dim=-1)
+        elif risk_mode == "median":
+            values = quantile_values.median(dim=-1).values
+        elif risk_mode == "cvar":
+            num_q = quantile_values.shape[-1]
+            k = max(1, int(num_q * cvar_alpha))
+            sorted_q = torch.sort(quantile_values, dim=-1).values
+            values = sorted_q[:, :, :k].mean(dim=-1)
+        else:
+            raise ValueError(f"Unknown risk_mode: {risk_mode}")
+
+        # Step 1.5: optional DLTV exploration bonus = variance of upper-half quantiles.
+        dltv_exploration_reward = torch.zeros_like(token_level_rewards)
+        upper_half_variance = None
+        if use_dltv:
+            num_q = quantile_values.shape[-1]
+            upper_half_quantiles = quantile_values[:, :, num_q // 2:]
+            upper_half_mean = upper_half_quantiles.mean(dim=-1, keepdim=True)
+            upper_half_variance = ((upper_half_quantiles - upper_half_mean) ** 2).mean(dim=-1)
+            c_t = dltv_c * math.sqrt(math.log(update_step + 1) / (update_step + 1))
+            dltv_exploration_reward = c_t * upper_half_variance
+
+        # Step 2: backward pass for GAE on scalar values, and TD(lambda) on quantile values.
+        nextvalues = 0
+        lastgaelam = 0
+        advantages_reversed = []
+        gen_len = token_level_rewards.shape[-1]
+
+        next_quantile_values = torch.zeros_like(quantile_values[:, 0, :])
+        last_quantile_values = torch.zeros_like(quantile_values[:, 0, :])
+        quantile_advantages_reversed = []
+
+        for t in reversed(range(gen_len)):
+            delta = token_level_rewards[:, t] + gamma * nextvalues - values[:, t]
+            delta_quantile = (
+                token_level_rewards[:, t].unsqueeze(-1)
+                + gamma * next_quantile_values
+                - quantile_values[:, t]
+            )
+
+            lastgaelam_ = delta + gamma * lam * lastgaelam
+            last_quantile_values_ = delta_quantile + gamma * lam * last_quantile_values
+
+            mask_t = response_mask[:, t]
+            mask_t_q = mask_t.unsqueeze(-1)
+            nextvalues = values[:, t] * mask_t + (1 - mask_t) * nextvalues
+            lastgaelam = lastgaelam_ * mask_t + (1 - mask_t) * lastgaelam
+            next_quantile_values = (
+                quantile_values[:, t] * mask_t_q + (1 - mask_t_q) * next_quantile_values
+            )
+            last_quantile_values = (
+                last_quantile_values_ * mask_t_q + (1 - mask_t_q) * last_quantile_values
+            )
+
+            advantages_reversed.append(lastgaelam)
+            quantile_advantages_reversed.append(last_quantile_values)
+
+        advantages = torch.stack(advantages_reversed[::-1], dim=1)
+        quantile_advantages = torch.stack(quantile_advantages_reversed[::-1], dim=1)
+        quantile_returns = quantile_advantages + quantile_values
+
+        # Step 3: collect monitoring metrics.
+        dgae_metrics = {}
+        response_mask_bool = response_mask.bool()
+        if response_mask_bool.any():
+            valid_advantages = torch.masked_select(advantages, response_mask_bool)
+            finite = torch.isfinite(valid_advantages)
+            if finite.any():
+                valid_advantages = valid_advantages[finite]
+                dgae_metrics.update({
+                    "dgae/unnormalized_advantages_mean": valid_advantages.mean().item(),
+                    "dgae/unnormalized_advantages_max": valid_advantages.max().item(),
+                    "dgae/unnormalized_advantages_min": valid_advantages.min().item(),
+                })
+
+        if use_dltv and upper_half_variance is not None:
+            valid_variance = torch.masked_select(upper_half_variance, response_mask_bool)
+            if valid_variance.numel() > 0:
+                dgae_metrics.update({
+                    "dgae/upper_half_variance_mean": valid_variance.mean().item(),
+                    "dgae/upper_half_variance_max": valid_variance.max().item(),
+                    "dgae/upper_half_variance_min": valid_variance.min().item(),
+                })
+
+        # Step 4: apply DLTV bonus with magnitude clipping (relative to advantage scale).
+        if use_dltv:
+            bonus_t = dltv_exploration_reward * response_mask
+            bonus_tp1 = bonus_t
+
+            # Clip bonus magnitude by |A_t|/kappa to avoid drowning the policy gradient.
+            kappa = 2.0
+            alpha = 1.0
+            advantages_abs = torch.abs(advantages)
+            clip_threshold = advantages_abs / kappa
+            raw_bonus_tp1 = alpha * bonus_tp1.detach()
+            bonus_tp1 = torch.min(torch.abs(raw_bonus_tp1), clip_threshold) * torch.sign(raw_bonus_tp1)
+
+            clip_mask = (torch.abs(raw_bonus_tp1) > clip_threshold)
+            advantage_clip_frac = verl_F.masked_mean(clip_mask.float(), response_mask)
+
+            eps = 1e-8
+            ratio_tp1 = torch.abs(bonus_tp1) / (torch.abs(advantages) + eps)
+            valid_mask = response_mask.bool()
+            nonzero_bonus_mask = valid_mask & (bonus_tp1 != 0)
+            ratio_mean_all = verl_F.masked_mean(ratio_tp1, valid_mask)
+            if nonzero_bonus_mask.any():
+                ratio_mean_nonzero = ratio_tp1[nonzero_bonus_mask].mean().detach().item()
+            else:
+                ratio_mean_nonzero = 0.0
+
+            dgae_metrics.update({
+                "dgae/bonus_to_adv_ratio_mean_all": ratio_mean_all,
+                "dgae/bonus_to_adv_ratio_mean_nonzero": ratio_mean_nonzero,
+                "dgae/advantage_clip_frac_mean": advantage_clip_frac,
+            })
+
+            advantages = advantages + bonus_tp1
+        else:
+            bonus_tp1 = torch.zeros_like(advantages)
+
+    advantages = verl_F.masked_whiten(advantages, response_mask)
+    return advantages, quantile_returns, bonus_tp1, dgae_metrics
+
+
+def compute_quantile_value_loss(
+    quantile_preds: torch.Tensor,      # [B, L, N] current quantile predictions
+    quantile_values: torch.Tensor,     # [B, L, N] baseline (old) quantile predictions for clipping
+    quantile_returns: torch.Tensor,    # [B, L, N] target distributional returns
+    response_mask: torch.Tensor,       # [B, L] valid token mask
+    cliprange_value: float,
+    loss_agg_mode: str = "token-mean",
+):
+    """Quantile Huber loss with PPO-style value clipping (elementwise on quantile preds).
+
+    Implements the QR-DQN style quantile regression loss with the standard mid-point
+    quantile fractions tau_i = (2i-1)/(2N), combined with PPO-style value clipping.
+
+    Args:
+        quantile_preds: Current critic predictions, shape [B, L, N].
+        quantile_values: Old critic predictions used as the clipping center, shape [B, L, N].
+        quantile_returns: TD-target distributional returns, shape [B, L, N].
+        response_mask: Valid token mask, shape [B, L].
+        cliprange_value: Per-quantile value clipping range.
+        loss_agg_mode: One of {"token-mean", "seq-mean-token-mean", ...} as in ``agg_loss``.
+
+    Returns:
+        quantile_loss: Scalar tensor for backward.
+        quantile_clipfrac: Fraction of quantile predictions clipped, on valid tokens.
+    """
+    _, _, num_q = quantile_preds.shape
+
+    # 1) Quantile fractions (mid-point): tau_i = (2i-1)/(2N), i=1..N
+    quantile_tau = torch.tensor(
+        [(2 * i - 1) / (2 * num_q) for i in range(1, num_q + 1)],
+        dtype=quantile_preds.dtype,
+        device=quantile_preds.device,
+    ).view(1, 1, num_q, 1)
+
+    # 2) Value-clipped predictions
+    quantile_vpredclipped = verl_F.clip_by_value(
+        quantile_preds,
+        quantile_values - cliprange_value,
+        quantile_values + cliprange_value,
+    )
+
+    # 3) Pairwise TD errors: target_quantiles vs predicted_quantiles, shape [B,L,N,N]
+    quantile_returns_exp = quantile_returns.unsqueeze(-1).transpose(2, 3)  # [B,L,1,N]
+    quantile_preds_exp = quantile_preds.unsqueeze(-1)                      # [B,L,N,1]
+    td_error_1 = quantile_returns_exp - quantile_preds_exp
+    td_error_2 = quantile_returns_exp - quantile_vpredclipped.unsqueeze(-1)
+
+    # 4) Quantile Huber + tau weighting
+    error_sign_1 = (td_error_1.detach() < 0).float()
+    error_sign_2 = (td_error_2.detach() < 0).float()
+    qweight_1 = (quantile_tau - error_sign_1).abs()
+    qweight_2 = (quantile_tau - error_sign_2).abs()
+
+    huber_1 = verl_F.huber_loss(td_error_1, 1.0)
+    huber_2 = verl_F.huber_loss(td_error_2, 1.0)
+
+    loss_pair_1 = qweight_1 * huber_1
+    loss_pair_2 = qweight_2 * huber_2
+
+    # 5) PPO-style value clipping: take the max
+    loss_pair = torch.max(loss_pair_1, loss_pair_2)
+
+    # 6) Aggregate over the quantile pair dims, then over tokens with the configured mode
+    token_loss_mat = loss_pair.mean(dim=-1).mean(dim=-1)  # [B, L]
+    quantile_loss = 0.5 * agg_loss(token_loss_mat, response_mask, loss_agg_mode)
+
+    # 7) Clipfrac: fraction of (token, quantile) entries hitting the value-clip boundary
+    pred_clipped = (quantile_preds - quantile_values).abs() > cliprange_value
+    clipped_token_frac = pred_clipped.float().mean(dim=-1)
+    quantile_clipfrac = verl_F.masked_mean(clipped_token_frac, response_mask)
+
+    return quantile_loss, quantile_clipfrac
 
 
 # NOTE(sgm): this implementation only consider outcome supervision, where the reward is a scalar.
